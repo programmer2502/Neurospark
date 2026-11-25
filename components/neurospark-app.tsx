@@ -10,13 +10,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OrganicScene from "@/components/organic-scene-loader";
+import EducationInsights from "./education-insights";
 import {
-  conversationTopics, initialGreeting, professionals,
-  type ModuleKey, type Professional,
+  conversationPrompts, initialGreeting, professionals,
+  type ConversationPrompt, type ModuleKey, type Professional,
 } from "@/lib/demo-content";
 
 type View = "home" | "dashboard" | "chat" | "summary" | "directory" | "booking" | "consultation" | "settings";
-type Message = { role: "assistant" | "user"; content: string; time: string };
+type Message = { role: "assistant" | "user"; content: string; time: string; prompt?: ConversationPrompt };
 type Appointment = { id: string; professional: string; date: string; slot: string; type: string; fee: number; status: string; payment: string };
 type BookingStep = 1 | 2 | 3;
 
@@ -42,9 +43,10 @@ export default function NeuroSparkApp() {
   const [responses, setResponses] = useState<string[]>([]);
   const [stepIndex, setStepIndex] = useState(0);
   const [input, setInput] = useState("");
+  const [askingQuestion, setAskingQuestion] = useState(false);
   const [typing, setTyping] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [aiMode, setAiMode] = useState("Demo conversation mode");
+  const [aiMode, setAiMode] = useState("Knowledge-aware demo mode · curated responses");
   const [filter, setFilter] = useState("");
   const [languageFilter, setLanguageFilter] = useState("All languages");
   const [feeFilter, setFeeFilter] = useState("Any fee");
@@ -109,9 +111,10 @@ export default function NeuroSparkApp() {
     setStepIndex(0);
     setResponses([]);
     setPaused(false);
+    setAskingQuestion(false);
     setMessages([
       { role: "assistant", content: initialGreeting, time: nowTime() },
-      { role: "assistant", content: conversationTopics[kind][0], time: nowTime() },
+      { role: "assistant", content: conversationPrompts[kind][0].question, time: nowTime(), prompt: conversationPrompts[kind][0] },
     ]);
     setView("chat");
     setModal(null);
@@ -124,41 +127,43 @@ export default function NeuroSparkApp() {
     setModal("consent");
   };
 
-  const advanceConversation = useCallback(async (answer: string, skipped = false) => {
+  const advanceConversation = useCallback(async (answer: string, skipped = false, intent: "answer" | "question" = "answer") => {
     if (!module || typing || paused) return;
-    const question = conversationTopics[module][stepIndex];
-    const nextResponses = [...responses, skipped ? "Skipped by caregiver" : answer];
+    const currentPrompt = conversationPrompts[module][stepIndex];
+    if (!currentPrompt) return;
+    const nextResponses = intent === "question" ? responses : [...responses, skipped ? "Skipped by caregiver" : answer];
     const nextMessages: Message[] = [...messages, { role: "user", content: skipped ? "I’d like to skip this question." : answer, time: nowTime() }];
     setMessages(nextMessages);
-    setResponses(nextResponses);
+    if (intent !== "question") setResponses(nextResponses);
     setInput("");
+    setAskingQuestion(false);
     setTyping(true);
     try {
       const response = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ module, question, answer: skipped ? "" : answer, skipped, stepIndex, history: nextMessages.slice(0, -1).slice(-12).map(({ role, content }) => ({ role, content })) }),
+        body: JSON.stringify({ module, intent, question: currentPrompt.question, answer: skipped ? "" : answer, skipped, stepIndex, history: nextMessages.slice(0, -1).slice(-12).map(({ role, content }) => ({ role, content })) }),
       });
-      const result = await response.json() as { reply?: string; nextQuestion?: string | null; mode?: string; error?: string };
+      const result = await response.json() as { reply?: string; nextPrompt?: ConversationPrompt | null; mode?: string; error?: string };
       if (!response.ok) throw new Error(result.error || "The assistant is temporarily unavailable.");
-      setAiMode(result.mode === "provider" ? "AI-assisted · server configured" : "Demo conversation mode · scripted");
+      setAiMode(result.mode === "provider" ? "AI-assisted · server configured" : "Knowledge-aware demo mode · curated responses");
       const added: Message[] = [...nextMessages, { role: "assistant", content: result.reply || "Thank you for sharing that with me.", time: nowTime() }];
-      if (result.nextQuestion) {
-        added.push({ role: "assistant", content: result.nextQuestion, time: nowTime() });
-        setStepIndex((current) => current + 1);
-      } else {
-        setStepIndex(conversationTopics[module].length);
+      if (result.nextPrompt) {
+        added.push({ role: "assistant", content: result.nextPrompt.question, time: nowTime(), prompt: result.nextPrompt });
+        if (intent !== "question") setStepIndex((current) => current + 1);
+      } else if (intent !== "question") {
+        setStepIndex(conversationPrompts[module].length);
       }
       setMessages(added);
-      if (!result.nextQuestion) setView("summary");
+      if (!result.nextPrompt && intent !== "question") setView("summary");
     } catch (error) {
-      const fallback = skipped ? "Of course. We can leave that topic out." : "Thank you for sharing that with me. Every family's experience is different, and there is no need to reach a conclusion here.";
-      const nextQuestion = conversationTopics[module][stepIndex + 1];
+      const fallback = intent === "question" ? "I’m unable to load the information right now. I can still help you record observations, but this demonstration can’t provide an individual assessment." : skipped ? "Of course. We can leave that topic out." : `Thank you for sharing “${answer.slice(0, 120)}”. I’ve noted it under “${currentPrompt.topic}” without drawing a conclusion.`;
+      const nextPrompt = intent === "question" ? null : (skipped || answer.trim() ? conversationPrompts[module][stepIndex + 1] ?? null : currentPrompt);
       const added: Message[] = [...nextMessages, { role: "assistant", content: fallback, time: nowTime() }];
-      if (nextQuestion) { added.push({ role: "assistant", content: nextQuestion, time: nowTime() }); setStepIndex((current) => current + 1); }
-      else { setStepIndex(conversationTopics[module].length); setView("summary"); }
+      if (nextPrompt) { added.push({ role: "assistant", content: nextPrompt.question, time: nowTime(), prompt: nextPrompt }); if (intent !== "question") setStepIndex((current) => current + 1); }
+      else { setStepIndex(conversationPrompts[module].length); setView("summary"); }
       setMessages(added);
-      setAiMode("Demo conversation mode · offline fallback");
+      setAiMode("Knowledge-aware demo mode · local fallback");
       if (!(error instanceof Error && error.message.includes("fetch"))) setToast("Using the scripted demo conversation.");
     } finally { setTyping(false); }
   }, [module, messages, paused, responses, stepIndex, typing]);
@@ -166,7 +171,7 @@ export default function NeuroSparkApp() {
   const sendMessage = () => {
     const trimmed = input.trim();
     if (!trimmed) return;
-    void advanceConversation(trimmed);
+    void advanceConversation(trimmed, false, askingQuestion ? "question" : "answer");
   };
 
   const submitSignIn = (event: React.FormEvent<HTMLFormElement>) => {
@@ -180,7 +185,7 @@ export default function NeuroSparkApp() {
 
   const downloadReport = async () => {
     try {
-      const response = await fetch("/api/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ module, topics: conversationTopics[module || "autism"], responses }) });
+      const response = await fetch("/api/reports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ module: module ?? "autism", responses }) });
       if (!response.ok) throw new Error("Report could not be generated.");
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -215,6 +220,7 @@ export default function NeuroSparkApp() {
   const startConsultation = () => { setCallActive(true); setCallSeconds(0); setView("consultation"); };
 
   const pageTransition = reduceMotion ? { duration: 0 } : { duration: 0.28, ease: "easeOut" as const };
+  const activePrompt = module ? conversationPrompts[module][stepIndex] ?? null : null;
 
   return (
     <div className="site-shell">
@@ -243,16 +249,17 @@ export default function NeuroSparkApp() {
               <div className="float-note note-b"><strong><i className="tiny-icon"><Sparkles /></i>Made for real conversations</strong>Curiosity without labels</div>
             </div>
           </section>
-          <div className="trust-strip"><strong>Thoughtful by design</strong><span>Supportive conversations</span><span>Caregiver-led pace</span><span>Professionals when you're ready</span><span>Clear demo boundaries</span></div>
+          <div className="trust-strip"><strong>Thoughtful by design</strong><span>Supportive conversations</span><span>Caregiver-led pace</span><span>Professionals when you&apos;re ready</span><span>Clear demo boundaries</span></div>
           <section className="section" id="how"><div className="section-heading"><span className="eyebrow">A CALMER WAY FORWARD</span><h2>Small steps can make room for clarity.</h2><p>NeuroSpark helps you organise what you’ve noticed, then explore possible next steps without pressure or conclusions.</p></div>
             <div className="steps-grid">{[{ n: "01", title: "Start with what you've noticed", text: "A gentle, private-feeling conversation gives you space to share in your own words." }, { n: "02", title: "See your story, clearly", text: "Review a neutral summary of what you shared, including topics you chose to skip." }, { n: "03", title: "Choose what feels right", text: "Explore fictional demo professionals and a sample booking flow—or simply pause." }].map((item) => <article className="step-card" key={item.n}><div className="step-number">{item.n}</div><h3>{item.title}</h3><p>{item.text}</p></article>)}</div>
           </section>
           <section className="feature-band" id="support"><div><span className="eyebrow" style={{ color: "#c8e8ff" }}>A SUPPORTIVE AI COMPANION</span><h2>Begin with a conversation, not a checklist.</h2><p>Share observations at your own pace. Our demonstration assistant listens, asks one gentle question at a time, and helps you reflect—without screening or diagnosis.</p><button className="button" onClick={() => { if (!demoUser) setModal("signin"); else beginWithConsent("autism"); }}>Meet your AI support assistant <ArrowRight /></button></div><div className="feature-orb" aria-hidden="true" /></section>
           <section className="section"><div className="section-heading"><span className="eyebrow">EXPLORE AT YOUR OWN PACE</span><h2>Two thoughtful ways to begin.</h2><p>These prototype conversation flows are for demonstration and reflection only. They are not validated instruments.</p></div>
-            <div className="steps-grid"><article className="step-card"><div className="step-number"><HeartHandshake /></div><h3>Communication & social development</h3><p>A caregiver-led conversation about everyday communication, play, preferences, routines and sensory experiences.</p><button className="button small secondary" style={{ marginTop: 16 }} onClick={() => demoUser ? beginWithConsent("autism") : setModal("signin")}>Explore this topic <ArrowRight /></button></article><article className="step-card"><div className="step-number"><BookOpenCheck /></div><h3>Reading & learning experiences</h3><p>Reflect on reading, letters, sounds, spelling, learning preferences and the strengths you see.</p><button className="button small secondary" style={{ marginTop: 16 }} onClick={() => demoUser ? beginWithConsent("dyslexia") : setModal("signin")}>Explore this topic <ArrowRight /></button></article><article className="step-card"><div className="step-number"><ShieldCheck /></div><h3>People, when you're ready</h3><p>Browse clearly labelled fictional profiles and see how a consultation booking could work.</p><button className="button small secondary" style={{ marginTop: 16 }} onClick={() => goTo("directory")}>Explore professionals <ArrowRight /></button></article></div>
+            <div className="steps-grid"><article className="step-card"><div className="step-number"><HeartHandshake /></div><h3>Communication & social development</h3><p>A caregiver-led conversation about everyday communication, play, preferences, routines and sensory experiences.</p><button className="button small secondary" style={{ marginTop: 16 }} onClick={() => demoUser ? beginWithConsent("autism") : setModal("signin")}>Explore this topic <ArrowRight /></button></article><article className="step-card"><div className="step-number"><BookOpenCheck /></div><h3>Reading & learning experiences</h3><p>Reflect on reading, letters, sounds, spelling, learning preferences and the strengths you see.</p><button className="button small secondary" style={{ marginTop: 16 }} onClick={() => demoUser ? beginWithConsent("dyslexia") : setModal("signin")}>Explore this topic <ArrowRight /></button></article><article className="step-card"><div className="step-number"><ShieldCheck /></div><h3>People, when you’re ready</h3><p>Browse clearly labelled fictional profiles and see how a consultation booking could work.</p><button className="button small secondary" style={{ marginTop: 16 }} onClick={() => goTo("directory")}>Explore professionals <ArrowRight /></button></article></div>
           </section>
           <section className="section" id="about"><div className="section-heading"><span className="eyebrow">BUILT AROUND YOUR FAMILY</span><h2>Helpful, human, and honest about its limits.</h2><p>NeuroSpark is a college-project demonstration. It is not a healthcare service, diagnostic tool, or substitute for professional care.</p></div><div className="benefit-grid">{[{ icon: <MessageCircle />, title: "A conversation that listens", text: "Free-text answers, gentle prompts, and the freedom to skip or pause." }, { icon: <FileText />, title: "A summary you can review", text: "A descriptive recap of your own words—never a risk score or diagnosis." }, { icon: <LockKeyhole />, title: "Sensitive by default", text: "Avoid names and identifying details. This demo stores activity only in this browser." }].map((item) => <article className="benefit-card" key={item.title}><IconBox>{item.icon}</IconBox><h3>{item.title}</h3><p>{item.text}</p></article>)}</div></section>
-          <section className="section" id="faqs"><div className="section-heading"><span className="eyebrow">GOOD TO KNOW</span><h2>Questions, answered gently.</h2></div><div className="faq-list">{[{ q: "Can NeuroSpark tell me whether my child has a condition?", a: "No. NeuroSpark does not diagnose, screen, estimate risk, or replace a qualified professional. The conversation and summary are demonstration-only." }, { q: "Are the professionals real?", a: "No. Every listed professional and appointment slot is fictional and labelled for demonstration. No real appointment or consultation takes place." }, { q: "Does this demonstration collect my child's information?", a: "Please do not enter identifying or sensitive details. The current demo keeps conversation and booking state in page memory or browser storage and does not provide production-grade privacy controls." }, ...(showAllFaq ? [{ q: "Is payment collected?", a: "No. The booking checkout is a clearly labelled simulation. It does not collect card details or charge money." }, { q: "What if I need help now?", a: "Please speak with a qualified paediatrician, psychologist, or special educator. If there is an urgent safety concern, contact your local emergency service." }] : [])].map((faq) => <details key={faq.q}><summary>{faq.q}</summary><p>{faq.a}</p></details>)}<button className="text-button" style={{ display: "block", margin: "13px auto" }} onClick={() => setShowAllFaq(!showAllFaq)}>{showAllFaq ? "Show fewer questions" : "View all FAQs"} <ChevronDown size={14} /></button></div></section>
+          <section className="section" id="faqs"><div className="section-heading"><span className="eyebrow">GOOD TO KNOW</span><h2>Questions, answered gently.</h2></div><div className="faq-list">{[{ q: "Can NeuroSpark tell me whether my child has a condition?", a: "No. NeuroSpark does not diagnose, screen, estimate risk, or replace a qualified professional. The conversation and summary are demonstration-only." }, { q: "Are the professionals real?", a: "No. Every listed professional and appointment slot is fictional and labelled for demonstration. No real appointment or consultation takes place." }, { q: "Does this demonstration collect my child's information?", a: "Please do not enter identifying or sensitive details. The current demo keeps conversation and booking state in page memory or browser storage and does not provide production-grade privacy controls." },...(showAllFaq ? [{ q: "Is payment collected?", a: "No. The booking checkout is a clearly labelled simulation. It does not collect card details or charge money." }, { q: "What if I need help now?", a: "Please speak with a qualified paediatrician, psychologist, or special educator. If there is an urgent safety concern, contact your local emergency service." }] : [])].map((faq) => <details key={faq.q}><summary>{faq.q}</summary><p>{faq.a}</p></details>)}<button className="text-button" style={{ display: "block", margin: "13px auto" }} onClick={() => setShowAllFaq(!showAllFaq)}>{showAllFaq ? "Show fewer questions" : "View all FAQs"} <ChevronDown size={14} /></button></div></section>
+          <EducationInsights />
           <footer className="footer"><Brand /><span>© 2026 NeuroSpark · College project demonstration</span><span>Not a diagnostic or medical service.</span></footer>
         </motion.main> : <motion.div key="app" initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -7 }} transition={pageTransition} className="app-shell">
           <aside className="sidebar" aria-label="Workspace navigation"><div className="sidebar-label">Your space</div>
@@ -261,14 +268,20 @@ export default function NeuroSparkApp() {
           </aside>
           <main className="main-panel">
             {view === "dashboard" && <Dashboard appointments={appointments} onStart={(kind) => beginWithConsent(kind)} onDirectory={() => goTo("directory")} onHistory={() => goTo("summary")} onAppointment={startConsultation} />}
-            {view === "chat" && <section><div className="view-header"><div><h1>A thoughtful conversation</h1><p>One question at a time. Skip or pause whenever you like.</p></div><div className="progress-wrap"><span>{module === "dyslexia" ? "Reading & learning" : module === "autism" ? "Communication & development" : "Choose a topic"}</span><div className="progress-track"><i style={{ width: `${Math.min(100, (stepIndex / 6) * 100)}%` }} /></div><span>{Math.min(stepIndex + 1, 6)} / 6</span></div></div>
+            {view === "chat" && <section><div className="view-header"><div><h1>A thoughtful conversation</h1><p>One question at a time. Skip or pause whenever you like.</p></div><div className="progress-wrap"><span>{module === "dyslexia" ? "Reading & learning" : module === "autism" ? "Communication & development" : "Choose a topic"}</span><div className="progress-track"><i style={{ width: `${Math.min(100, (stepIndex / 7) * 100)}%` }} /></div><span>{Math.min(stepIndex + 1, 7)} / 7</span></div></div>
               <div className="demo-banner" style={{ marginBottom: 13 }}>PROTOTYPE DEMONSTRATION ITEMS — NOT A VALIDATED INSTRUMENT. This assistant cannot diagnose. Avoid sharing names, birth dates, or other identifying details.</div>
               <div className="chat-card"><div className="chat-header"><div className="chat-title"><IconBox><Sparkles /></IconBox><div><h3>NeuroSpark support assistant</h3><p>{aiMode} · Not a medical professional</p></div></div><div style={{ display: "flex", gap: 7 }}><button className="button ghost small" aria-label={paused ? "Resume conversation" : "Pause conversation"} onClick={() => setPaused(!paused)}>{paused ? <Play /> : <Pause />}{paused ? "Resume" : "Pause"}</button><button className="button ghost small" onClick={() => { setMessages([{ role: "assistant", content: initialGreeting, time: nowTime() }]); setModule(null); setResponses([]); setStepIndex(0); setPaused(false); }}><MoreHorizontal /> Restart</button></div></div>
-                <div className="chat-feed" ref={feedRef} aria-live="polite">{messages.map((message, index) => <div key={`${index}-${message.time}`} className={`message-row ${message.role === "user" ? "user" : ""}`}><div className="message-avatar">{message.role === "user" ? "Y" : <Sparkles />}</div><div><div className="bubble">{message.content}</div><div className="message-time">{message.time}</div></div></div>)}{typing && <div className="message-row"><div className="message-avatar"><Sparkles /></div><div className="typing" aria-label="Assistant is responding"><i /><i /><i /></div></div>}
+                <div className="chat-feed" ref={feedRef} aria-live="polite">
+                  {messages.map((message, index) => <div key={`${index}-${message.time}`} className={`message-row ${message.role === "user" ? "user" : ""}`}><div className="message-avatar">{message.role === "user" ? "Y" : <Sparkles />}</div><div><div className="bubble">{message.content}</div><div className="message-time">{message.time}</div>{message.role === "assistant" && message.prompt && message.prompt.id === activePrompt?.id && !askingQuestion && message.prompt.kind === "choice" && <div className="choice-list" aria-label="Choose one response">{message.prompt.options?.map((option) => <button className="choice-button" key={option} disabled={paused || typing} onClick={() => void advanceConversation(option)}>{option}<ArrowRight size={13} /></button>)}</div>}</div></div>)}
+                  {typing && <div className="message-row"><div className="message-avatar"><Sparkles /></div><div className="typing" aria-label="Assistant is responding"><i /><i /><i /></div></div>}
                   {!module && !typing && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", paddingLeft: 36 }}><button className="button small secondary" onClick={() => beginFlow("autism")}>Communication & social development</button><button className="button small secondary" onClick={() => beginFlow("dyslexia")}>Reading & learning</button></div>}
                 </div>
-                <div className="chat-compose"><textarea className="input" aria-label="Your response" placeholder={paused ? "Resume when you're ready" : "Share whatever feels comfortable…"} rows={1} value={input} disabled={!module || paused || typing} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} /><button className="button" onClick={sendMessage} disabled={!module || paused || typing || !input.trim()} aria-label="Send response"><Send /></button></div>
-                <div className="chat-footnote">{paused ? "Conversation paused. Your current progress remains on this page." : "You can skip a question, pause, or leave at any time. Please don't include identifying details."}{module && <button className="text-button" style={{ float: "right", fontSize: 9 }} onClick={() => void advanceConversation("", true)} disabled={paused || typing}>Skip this question</button>}</div>
+                {activePrompt && <div className="response-hint">{askingQuestion ? "Ask a general educational question. The assistant cannot assess or diagnose." : activePrompt.kind === "choice" ? "Choose one option above. You can also skip this prompt." : activePrompt.kind === "short" ? "Short answer · a word or a few words is enough." : "Open response · share a few sentences, only what feels comfortable."}</div>}
+                <div className="chat-compose">
+                  {askingQuestion ? <textarea className="input" aria-label="Ask a general question" placeholder="Ask a general question about this topic…" rows={2} maxLength={800} value={input} disabled={!module || paused || typing} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); } }} /> : activePrompt?.kind === "short" ? <input className="input" aria-label="Your short response" placeholder="A few words…" maxLength={100} value={input} disabled={!module || paused || typing} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); sendMessage(); } }} /> : <textarea className="input" aria-label="Your response" placeholder={paused ? "Resume when you're ready" : activePrompt?.kind === "choice" ? "Choose an option above, or skip…" : "Share a few sentences, only what feels comfortable…"} rows={2} maxLength={1200} value={input} disabled={!module || paused || typing || activePrompt?.kind === "choice"} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && activePrompt?.kind !== "paragraph") { event.preventDefault(); sendMessage(); } }} />}
+                  <button className="button" onClick={sendMessage} disabled={!module || paused || typing || !input.trim()} aria-label={askingQuestion ? "Ask question" : "Send response"}>{askingQuestion ? <Sparkles /> : <Send />}</button>
+                </div>
+                <div className="chat-footnote">{paused ? "Conversation paused. Your current progress remains on this page." : "You can skip a question, pause, or leave at any time. Please don't include identifying details."}{module && <><button className="text-button" style={{ float: "right", fontSize: 9 }} onClick={() => setAskingQuestion(!askingQuestion)} disabled={paused || typing}>{askingQuestion ? "Back to prompt" : "Ask a general question"}</button>{!askingQuestion && <button className="text-button" style={{ float: "right", fontSize: 9, marginRight: 12 }} onClick={() => void advanceConversation("", true)} disabled={paused || typing}>Skip this question</button>}</>}</div>
               </div></section>}
             {view === "summary" && <Summary module={module} responses={responses} onDownload={() => void downloadReport()} onDirectory={() => goTo("directory")} onRestart={() => beginWithConsent(module || "autism")} />}
             {view === "directory" && <section><div className="view-header"><div><span className="demo-chip">FICTIONAL DEMO PROFILES</span><h1 style={{ marginTop: 9 }}>Find a professional</h1><p>Sample listings only. No real credentials or availability are verified.</p></div></div><div className="filter-row"><label style={{ position: "relative", flex: "1 1 190px" }}><Search size={15} style={{ position: "absolute", top: 11, left: 12, color: "#9aa7b6" }} /><input className="input" style={{ paddingLeft: 35 }} placeholder="Search name or specialty" value={filter} onChange={(event) => setFilter(event.target.value)} /></label><select className="select" value={languageFilter} onChange={(event) => setLanguageFilter(event.target.value)}><option>All languages</option><option>English</option><option>Hindi</option><option>Kannada</option><option>Gujarati</option><option>Tamil</option></select><select className="select" value={feeFilter} onChange={(event) => setFeeFilter(event.target.value)}><option>Any fee</option><option>Under ₹1,000</option><option>₹1,000 and above</option></select></div><div className="professional-grid">{visibleProfessionals.map((person) => <ProfessionalCard key={person.id} person={person} onBook={() => openBooking(person)} />)}</div>{visibleProfessionals.length === 0 && <div className="empty-state">No demo profiles match those filters.</div>}</section>}
@@ -285,7 +298,7 @@ export default function NeuroSparkApp() {
 
       <AnimatePresence>{modal && <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
         <motion.div className="modal" initial={{ opacity: 0, y: 14, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: .98 }} role="dialog" aria-modal="true" aria-labelledby="modal-title">
-          {modal === "signin" ? <><div className="modal-head"><div><span className="eyebrow">WELCOME TO NEUROSPARK</span><h2 id="modal-title" style={{ marginTop: 8 }}>Start your demo space</h2><p>No password, account, or real personal details needed.</p></div><button className="modal-close" aria-label="Close dialog" onClick={() => setModal(null)}><X size={16} /></button></div><div className="demo-banner" style={{ margin: "20px 0" }}>DEMONSTRATION SIGN-IN ONLY. This does not create an account or protect personal data. Please use a fictional email.</div><form onSubmit={submitSignIn}><div className="form-field"><label htmlFor="demo-email">Email for this demo session</label><input id="demo-email" className="input" type="email" placeholder="you@example.test" required autoComplete="off" /></div><button className="button" style={{ width: "100%", marginTop: 15 }}>Continue to demo <ArrowRight /></button></form></> : <><div className="modal-head"><div><span className="eyebrow">A MOMENT FOR CONSENT</span><h2 id="modal-title" style={{ marginTop: 8 }}>Before we begin</h2><p>You're in control of what you choose to share.</p></div><button className="modal-close" aria-label="Close dialog" onClick={() => setModal(null)}><X size={16} /></button></div><div className="demo-banner" style={{ margin: "19px 0" }}>PROTOTYPE DEMONSTRATION ITEMS — NOT A VALIDATED INSTRUMENT. This experience cannot diagnose and is not medical advice.</div><ul style={{ paddingLeft: 18, color: "#728198", fontSize: 11, lineHeight: 1.85 }}><li>Please do not enter your child's name, date of birth, school, or other identifying information.</li><li>You may skip any prompt, pause, or stop at any point.</li><li>If discussing a minor, continue only as their parent or legal guardian.</li><li>Conversation text is not securely stored or transmitted outside this demo except to a server-side AI provider when configured.</li></ul><button className="button" style={{ width: "100%", marginTop: 11 }} onClick={() => { setModal(null); setModule(null); setMessages([{ role: "assistant", content: initialGreeting, time: nowTime() }]); setView("chat"); }}>I understand and continue <ArrowRight /></button></>}
+          {modal === "signin" ? <><div className="modal-head"><div><span className="eyebrow">WELCOME TO NEUROSPARK</span><h2 id="modal-title" style={{ marginTop: 8 }}>Start your demo space</h2><p>No password, account, or real personal details needed.</p></div><button className="modal-close" aria-label="Close dialog" onClick={() => setModal(null)}><X size={16} /></button></div><div className="demo-banner" style={{ margin: "20px 0" }}>DEMONSTRATION SIGN-IN ONLY. This does not create an account or protect personal data. Please use a fictional email.</div><form onSubmit={submitSignIn}><div className="form-field"><label htmlFor="demo-email">Email for this demo session</label><input id="demo-email" className="input" type="email" placeholder="you@example.test" required autoComplete="off" /></div><button className="button" style={{ width: "100%", marginTop: 15 }}>Continue to demo <ArrowRight /></button></form></> : <><div className="modal-head"><div><span className="eyebrow">A MOMENT FOR CONSENT</span><h2 id="modal-title" style={{ marginTop: 8 }}>Before we begin</h2><p>You&apos;re in control of what you choose to share.</p></div><button className="modal-close" aria-label="Close dialog" onClick={() => setModal(null)}><X size={16} /></button></div><div className="demo-banner" style={{ margin: "19px 0" }}>PROTOTYPE DEMONSTRATION ITEMS — NOT A VALIDATED INSTRUMENT. This experience cannot diagnose and is not medical advice.</div><ul style={{ paddingLeft: 18, color: "#728198", fontSize: 11, lineHeight: 1.85 }}><li>Please do not enter your child&apos;s name, date of birth, school, or other identifying information.</li><li>You may skip any prompt, pause, or stop at any point.</li><li>If discussing a minor, continue only as their parent or legal guardian.</li><li>Conversation text is not securely stored or transmitted outside this demo except to a server-side AI provider when configured.</li></ul><button className="button" style={{ width: "100%", marginTop: 11 }} onClick={() => { setModal(null); setModule(null); setMessages([{ role: "assistant", content: initialGreeting, time: nowTime() }]); setView("chat"); }}>I understand and continue <ArrowRight /></button></>}
         </motion.div>
       </motion.div>}</AnimatePresence>
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -302,6 +315,26 @@ function ProfessionalCard({ person, onBook }: { person: Professional; onBook: ()
 }
 
 function Summary({ module, responses, onDownload, onDirectory, onRestart }: { module: ModuleKey | null; responses: string[]; onDownload: () => void; onDirectory: () => void; onRestart: () => void }) {
-  const topics = module ? conversationTopics[module] : [];
-  return <section><div className="view-header"><div><span className="eyebrow">A MOMENT TO REFLECT</span><h1 style={{ marginTop: 7 }}>Your conversation summary</h1><p>A descriptive recap, based only on what was shared.</p></div><span className="demo-chip">{module === "dyslexia" ? "READING & LEARNING" : "COMMUNICATION & DEVELOPMENT"}</span></div><div className="demo-banner" style={{ marginBottom: 14 }}>DEMO OUTPUT — NOT A VALIDATED SCREENING RESULT<br />This tool does not diagnose. Please consult a qualified professional (paediatrician, psychologist, or special educator).</div><article className="summary-card"><span className="eyebrow">NEUROSPARK · {new Date().toLocaleDateString("en-IN", { dateStyle: "long" })}</span><h2>What you chose to share</h2><p>This is a neutral record of the caregiver’s responses during a prototype demonstration. It does not interpret, validate, or assess those observations.</p><h3>Topics and responses</h3><ul>{topics.map((topic, index) => <li key={topic}><strong>{topic}</strong><br />{responses[index] && responses[index] !== "Skipped by caregiver" ? responses[index] : <em>{responses[index] === "Skipped by caregiver" ? "Skipped by caregiver." : "Not answered in this conversation."}</em>}</li>)}</ul><h3>Possible next step</h3><p>If you would like guidance, consider speaking with a qualified paediatrician, psychologist, or special educator. This summary is not a substitute for professional advice.</p><div className="demo-banner" style={{ marginTop: 19 }}>DEMO OUTPUT — NOT A VALIDATED SCREENING RESULT. No risk score, percentage, diagnosis, or unsupported interpretation is provided.</div><div style={{ display: "flex", gap: 9, flexWrap: "wrap", marginTop: 20 }}><button className="button small" onClick={onDownload}><Download /> Download PDF report</button><button className="button small secondary" onClick={onDirectory}>Explore demo professionals <ArrowRight /></button><button className="button small ghost" onClick={onRestart}>Start a new conversation</button></div></article></section>;
+  const activeModule = module ?? "autism";
+  const prompts = conversationPrompts[activeModule];
+  const answered = responses.filter((response) => response.trim() && response !== "Skipped by caregiver").length;
+  const skipped = responses.filter((response) => response === "Skipped by caregiver").length;
+  const notReached = Math.max(0, prompts.length - responses.length);
+  const formatCounts = prompts.reduce<Record<string, number>>((counts, prompt, index) => {
+    if (responses[index]?.trim() && responses[index] !== "Skipped by caregiver") counts[prompt.kind] = (counts[prompt.kind] ?? 0) + 1;
+    return counts;
+  }, {});
+  const formatRows = [
+    { label: "Multiple-choice", value: formatCounts.choice ?? 0, color: "#5b91e8" },
+    { label: "Short answers", value: formatCounts.short ?? 0, color: "#53b9c9" },
+    { label: "Paragraph answers", value: formatCounts.paragraph ?? 0, color: "#857fe0" },
+  ];
+  const maxFormatCount = Math.max(1, ...formatRows.map((row) => row.value));
+  return <section><div className="view-header"><div><span className="eyebrow">A MOMENT TO REFLECT</span><h1 style={{ marginTop: 7 }}>Your conversation summary</h1><p>A descriptive recap and simple counts from this demonstration.</p></div><span className="demo-chip">{module === "dyslexia" ? "READING & LEARNING" : "COMMUNICATION & DEVELOPMENT"}</span></div><div className="demo-banner" style={{ marginBottom: 14 }}>DEMO OUTPUT — NOT A VALIDATED SCREENING RESULT<br />This tool does not diagnose. Please consult a qualified professional (paediatrician, psychologist, or special educator).</div>
+    <article className="summary-card"><span className="eyebrow">NEUROSPARK · {new Date().toLocaleDateString("en-IN", { dateStyle: "long" })}</span><h2>What you chose to share</h2><p>This report organizes only the caregiver’s responses. Counts describe completion of demo prompts; they are not scores, symptom counts, or clinical interpretation.</p>
+      <h3>Conversation overview</h3><div className="analysis-metrics"><div><strong>{answered}</strong><span>answered</span></div><div><strong>{skipped}</strong><span>skipped</span></div><div><strong>{notReached}</strong><span>not reached</span></div></div>
+      <h3>Response formats · descriptive counts</h3><div className="response-chart" role="img" aria-label={`Response counts: ${formatRows.map((row) => `${row.label} ${row.value}`).join(", ")}`}><p>How answered prompts were formatted in this conversation:</p>{formatRows.map((row) => <div className="response-chart-row" key={row.label}><span>{row.label}</span><div className="chart-track"><i style={{ width: `${row.value ? Math.max(8, (row.value / maxFormatCount) * 100) : 0}%`, background: row.color }} /></div><strong>{row.value}</strong></div>)}</div>
+      <h3>Observations by topic</h3><ol className="summary-observations">{prompts.map((prompt, index) => <li key={prompt.id}><strong>{prompt.topic}</strong><span className="summary-format">{prompt.kind === "choice" ? "Multiple-choice" : prompt.kind === "short" ? "Short answer" : "Paragraph answer"}</span><p>{responses[index] && responses[index] !== "Skipped by caregiver" ? responses[index] : <em>{responses[index] === "Skipped by caregiver" ? "Skipped by caregiver." : "Not answered in this conversation."}</em>}</p></li>)}</ol>
+      <h3>How to read this analysis</h3><p>The charts show only the number and format of prompts completed in this demo. They do not measure developmental traits, compare a child with other children, identify patterns, or estimate likelihood of any condition.</p><h3>Possible next step</h3><p>If you would like guidance, consider discussing your questions with a qualified paediatrician, psychologist, or special educator. This summary is not a substitute for professional advice.</p><div className="demo-banner" style={{ marginTop: 19 }}>DEMO OUTPUT — NOT A VALIDATED SCREENING RESULT. No risk score, percentage, diagnosis, or unsupported interpretation is provided.</div><div style={{ display: "flex", gap: 9, flexWrap: "wrap", marginTop: 20 }}><button className="button small" onClick={onDownload}><Download /> Download detailed PDF report</button><button className="button small secondary" onClick={onDirectory}>Explore demo professionals <ArrowRight /></button><button className="button small ghost" onClick={onRestart}>Start a new conversation</button></div>
+    </article></section>;
 }
