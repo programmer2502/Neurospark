@@ -57,7 +57,7 @@ function createPdf(lines: ReportLine[]) {
       const isHeading = line.style === "title" || line.style === "heading";
       const size = line.style === "title" ? 17 : line.style === "heading" ? 12 : line.style === "muted" ? 8 : 9.5;
       const color = line.style === "muted" ? "0.38 0.46 0.56 rg" : "0.10 0.17 0.25 rg";
-      commands.push(isHeading ? "/F2 Tf" : "/F1 Tf", `${size} Tf`, color, `(${safePdfText(line.text)}) Tj`, "0 -15 Td");
+      commands.push(`${isHeading ? "/F2" : "/F1"} ${size} Tf`, color, `(${safePdfText(line.text)}) Tj`, "0 -15 Td");
     });
     commands.push("ET", "BT", "/F1 8 Tf", "0.45 0.5 0.56 rg", "50 28 Td", `(NeuroSpark demo report | Page ${pageIndex + 1} of ${pages.length}) Tj`, "ET");
     const content = commands.join("\n");

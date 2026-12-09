@@ -2,6 +2,7 @@ import { BookOpenCheck, HeartHandshake, Info, Sparkles } from "lucide-react";
 import { educationChartData, educationalGuides } from "@/lib/demo-content";
 
 export default function EducationInsights() {
+  const researchLabUrl = process.env.NEXT_PUBLIC_RESEARCH_LAB_URL;
   const groups = [
     { key: "autism", title: "Communication & development", entries: educationChartData.filter((entry) => entry.module === "Communication & development") },
     { key: "dyslexia", title: "Reading & learning", entries: educationChartData.filter((entry) => entry.module === "Reading & learning") },
@@ -45,6 +46,7 @@ export default function EducationInsights() {
         <p className="chart-note"><Info size={14} /> Counts describe the wording of this prototype only—not people, symptoms, outcomes, or clinical evidence.</p>
       </div>
       <div className="education-disclaimer">Educational information is a brief introduction, not medical or educational advice. NeuroSpark’s conversation items are not a validated instrument and cannot diagnose.</div>
+      {researchLabUrl && <div className="education-disclaimer" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}><span><strong>Experimental research workbench</strong><br />Separate, optional Streamlit companion for permitted, de-identified labeled datasets. It is not a screening or diagnostic feature.</span><a className="button small secondary" href={researchLabUrl} target="_blank" rel="noreferrer">Open research workbench ↗</a></div>}
     </section>
   );
 }
